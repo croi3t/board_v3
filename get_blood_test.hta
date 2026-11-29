@@ -821,6 +821,8 @@ var isPaused = false;
 var fetchAgeEnabled = true;
 var fetchByomeiEnabled = true;
 var excludeSuspectedEnabled = false;
+var excludePrnEnabled = true;      // 併用薬から頓用薬を除外（初期値ON）
+var excludeTopicalEnabled = true;  // 併用薬から外用薬を除外（初期値ON）
 var fetchMedEnabled = true;
 var patientInfoCache = {}; // key: 7桁0埋めID -> { found, birthDate, listAge, sex }
 var byomeiCache = {};      // key: 7桁0埋めID + "_" + currentTargetDate -> { list: [{name, suspected, startDate, endDate}], error }
@@ -949,6 +951,8 @@ function startProcess() {
     fetchAgeEnabled = document.getElementById("fetchAgeChk") ? document.getElementById("fetchAgeChk").checked : false;
     fetchByomeiEnabled = document.getElementById("fetchByomeiChk") ? document.getElementById("fetchByomeiChk").checked : false;
     excludeSuspectedEnabled = document.getElementById("excludeSuspectedChk") ? document.getElementById("excludeSuspectedChk").checked : false;
+    excludePrnEnabled = document.getElementById("excludePrnChk") ? document.getElementById("excludePrnChk").checked : true;
+    excludeTopicalEnabled = document.getElementById("excludeTopicalChk") ? document.getElementById("excludeTopicalChk").checked : true;
     fetchMedEnabled = document.getElementById("fetchMedChk") ? document.getElementById("fetchMedChk").checked : false;
     defaultLabMode = document.getElementById("defaultLabModeSel") ? document.getElementById("defaultLabModeSel").value : "NORMAL";
 
@@ -2371,10 +2375,12 @@ function cleanDrugName(rawLine) {
     s = s.replace(/^[\s\u3000]+|[\s\u3000]+$/g, "");
     // 先頭の記号・持参薬表記等を除去
     s = s.replace(/^(?:[★●◎○◆■▲▽▼※]|[\(（]持参薬[\)）]|[\(（]院外[\)）]|[\(（]院内[\)）]|[\s\u3000])+/, "");
-    // 末尾の【分割】【一包化】等のタグを除去
+    // 末尾の【分割】【一包化】【契機外/他院】【般】等のタグを除去
     s = s.replace(/\s*【[^】]*】\s*$/g, "");
     // 末尾の「(入院 )?数値+単位」を除去
     s = s.replace(/\s+(?:(?:入院|外来)\s+)?\d+(?:\.\d+)?\s*(?:Ｔ|ＣＰ|カプセル|包|ｇ|ｍｇ|μｇ|ｍＬ|ｍｌ|mL|ml|Ｌ|本|枚|個|管|Ａ|Ｖ|袋|筒|キット|単位|滴|ブリスター|シート|吸入|パフ|押し|錠|丸|パック|セット|瓶|バイアル|アンプル)[^\s]*\s*$/i, "");
+    // 用量除去後に末尾に残る【般】等のタグも除去
+    s = s.replace(/\s*【[^】]*】\s*$/g, "");
     s = s.replace(/^[\s\u3000]+|[\s\u3000]+$/g, "");
     return s;
 }
@@ -2478,6 +2484,15 @@ function parseMedOrdersFromDoc(doc) {
         var rpDrugs = [];
         var rpDuration = 1;
         var rpStopDate = "";
+        var rpIsPrn = false;
+        var rpIsTopical = false;
+        var headerIsPrn = /(?:頓用|頓服)/.test(lastHeaderTxt);
+        var headerIsTopical = /外用/.test(lastHeaderTxt);
+
+        var topicalRe = /(?:外用|塗布|貼付|貼る|点眼|点鼻|点耳|両眼|右眼|左眼|うがい|含嗽|挿肛|噴霧|塗る|軟膏|クリーム|ローション|ゲル|ゼリー|テープ|パップ|シップ|坐剤|坐薬|プロペト|ワセリン|眼科用剤|外用スプレー|吸入|かゆい部|掻痒部|とこずれ|褥瘡|患部)/;
+        var prnRe = /(?:頓用|頓服|不眠時|疼痛時|発熱時|解熱時|嘔気時|吐気時|便秘時|発作時|胸痛時|めまい時|不安時|興奮時|不穏時|かゆみ時|痒み時|痛い時|痛いとき|眠れない時|熱発時|必要時|適宜)/;
+        var usageMetaRe = /(?:分[1-9]|食後|食前|食間|眠前|就寝|起床|頓用|頓服|適時|適宜|指示通り|日分|回分|【中止】|----|薬効名称[:：]|院内\(|院内採用薬|持参薬用法|持参無し|持参なし|混合してください|よく振って|塗布|貼付|両眼|右眼|左眼|1日\d|疼痛時|発熱時|不眠時|便秘時)/;
+        var qtyUnitRe = /\d+(?:\.\d+)?\s*(?:Ｔ|ＣＰ|カプセル|包|ｇ|ｍｇ|μｇ|ｍＬ|ｍｌ|mL|ml|Ｌ|本|枚|個|管|Ａ|Ｖ|袋|筒|キット|単位|滴|ブリスター|シート|吸入|パフ|押し|錠|丸|パック|セット|瓶|バイアル|アンプル)/i;
 
         for (var p = 0; p <= preLines.length; p++) {
             var rawL = (p < preLines.length) ? preLines[p] : "Rp999999";
@@ -2500,6 +2515,8 @@ function parseMedOrdersFromDoc(doc) {
                             orderDate: orderDate,
                             effectiveEndDate: effEnd,
                             duration: rpDuration,
+                            isPrn: rpIsPrn,
+                            isTopical: rpIsTopical,
                             drugs: rpDrugs
                         });
                     }
@@ -2508,6 +2525,8 @@ function parseMedOrdersFromDoc(doc) {
                 rpDrugs = [];
                 rpDuration = 1;
                 rpStopDate = "";
+                rpIsPrn = headerIsPrn;
+                rpIsTopical = headerIsTopical;
                 continue;
             }
 
@@ -2515,6 +2534,14 @@ function parseMedOrdersFromDoc(doc) {
 
             // 全角数字を半角数字に統一
             var normL = rawL.replace(/[０-９]/g, function(m) { return String.fromCharCode(m.charCodeAt(0) - 0xFEE0); });
+
+            // 外用薬・頓用薬の判定（薬剤名・薬効名称・用法行のいずれからも検知）
+            if (topicalRe.test(normL)) {
+                rpIsTopical = true;
+            }
+            if (prnRe.test(normL) || (/\d+\s*回分/.test(normL) && normL.indexOf("日分") === -1)) {
+                rpIsPrn = true;
+            }
 
             // 【中止】YYYY年MM月DD日 の検出
             var stopMatch = normL.match(/【中止】\s*(\d{4})年(\d{1,2})月(\d{1,2})日/);
@@ -2533,9 +2560,10 @@ function parseMedOrdersFromDoc(doc) {
                 }
             }
 
-            // 薬剤名行の判定（用法キーワードや中止表記でない行）
-            var isUsageOrStop = /(?:分[1-9]|食後|食前|眠前|就寝|頓用|適時|指示通り|日分|【中止】|----)/.test(normL);
-            if (!isUsageOrStop && trimmedL !== "") {
+            // 薬剤名行の判定（用法・薬効名称・持参薬メタ情報・3文字以上インデントされたコメント行を除外）
+            var isUsageOrMeta = usageMetaRe.test(normL);
+            var isCommentIndent = /^[\u3000 ]{3,}/.test(rawL) && !qtyUnitRe.test(normL);
+            if (!isUsageOrMeta && !isCommentIndent && trimmedL !== "") {
                 var dName = cleanDrugName(rawL);
                 if (dName && dName.indexOf("----") === -1) {
                     rpDrugs.push(dName);
@@ -2598,6 +2626,8 @@ function getMedItemColumns(colName) {
         var seenAll = {};
         for (var i = 0; i < combinedOrders.length; i++) {
             var ord = combinedOrders[i];
+            if (excludePrnEnabled && ord.isPrn) continue;
+            if (excludeTopicalEnabled && ord.isTopical) continue;
             if (isPeriodRow && currentPeriodStart && currentPeriodEnd) {
                 if (ord.orderDate > currentPeriodEnd) continue;
                 if (ord.effectiveEndDate < currentPeriodStart) continue;
@@ -2812,6 +2842,8 @@ function getMedPeriodItemValue(colName) {
 
     for (var i = 0; i < combinedOrders.length; i++) {
         var ord = combinedOrders[i];
+        if (excludePrnEnabled && ord.isPrn) continue;
+        if (excludeTopicalEnabled && ord.isTopical) continue;
         var dur = (ord.duration && ord.duration > 0) ? ord.duration : (diffDaysStr(ord.orderDate, ord.effectiveEndDate) + 1);
         if (dur < 1) dur = 1;
         var realEnd = addDaysStr(ord.orderDate, dur - 1);
@@ -3635,7 +3667,13 @@ function appendErrorRow(errMsg) {
                 <button type="button" class="btn-palette" onclick="onPaletteItemClick('最新入院')" data-help="基準日直近の最新1件の入院期間を取得します">＋ 最新入院</button>
                 <button type="button" class="btn-palette" onclick="onPaletteItemClick('在院日数')" style="background-color: #e0f2f1; border-color: #80cbc4; color: #004d40;" data-help="指定された入院期間の在院日数（日数）を自動計算して出力します">＋ 在院日数</button>
                 <label style="font-size: 11px; color: #555; margin-left: 8px; cursor: pointer;">
-                    <input type="checkbox" id="excludeSuspectedChk"> (病名の疑い除外)
+                    <input type="checkbox" id="excludeSuspectedChk"> 病名の疑い除外
+                </label>
+                <label style="font-size: 11px; color: #1b5e20; margin-left: 8px; cursor: pointer; font-weight: bold;">
+                    <input type="checkbox" id="excludePrnChk" checked> 頓用薬を除外
+                </label>
+                <label style="font-size: 11px; color: #1b5e20; margin-left: 6px; cursor: pointer; font-weight: bold;">
+                    <input type="checkbox" id="excludeTopicalChk" checked> 外用薬を除外
                 </label>
             </div>
 
