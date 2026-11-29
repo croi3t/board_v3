@@ -2756,7 +2756,7 @@ var drugPeriodCache = {};
 function getDrugOverallPeriod(drugKeyword) {
     if (!drugKeyword) return null;
     var paddedId = zeroPadId(currentId);
-    var cKey = paddedId + "_" + drugKeyword;
+    var cKey = paddedId + "_" + drugKeyword + "_" + String(medGapDays);
     if (drugPeriodCache[cKey] !== undefined) {
         return drugPeriodCache[cKey];
     }
@@ -2775,6 +2775,7 @@ function getDrugOverallPeriod(drugKeyword) {
     var earliestStart = "";
     var latestEnd = "";
     var count = 0;
+    var rawIntervals = [];
 
     for (var i = 0; i < combinedOrders.length; i++) {
         var ord = combinedOrders[i];
@@ -2799,6 +2800,7 @@ function getDrugOverallPeriod(drugKeyword) {
             if (latestEnd === "" || realEnd > latestEnd) {
                 latestEnd = realEnd;
             }
+            rawIntervals.push({ start: ord.orderDate, end: realEnd });
         }
     }
 
@@ -2807,14 +2809,50 @@ function getDrugOverallPeriod(drugKeyword) {
         return null;
     }
 
+    // 許容空白期間（medGapDays）を基準に複数の内服期間（区間）へ分割・統合
+    rawIntervals.sort(function(a, b) {
+        if (a.start < b.start) return -1;
+        if (a.start > b.start) return 1;
+        if (a.end < b.end) return -1;
+        if (a.end > b.end) return 1;
+        return 0;
+    });
+    var merged = [];
+    var cur = { start: rawIntervals[0].start, end: rawIntervals[0].end };
+    for (var idx = 1; idx < rawIntervals.length; idx++) {
+        var nxt = rawIntervals[idx];
+        var gapDays = diffDaysStr(cur.end, nxt.start) - 1;
+        if (medGapDays === "" || isNaN(medGapDays) || gapDays <= medGapDays) {
+            if (nxt.end > cur.end) cur.end = nxt.end;
+        } else {
+            merged.push(cur);
+            cur = { start: nxt.start, end: nxt.end };
+        }
+    }
+    merged.push(cur);
+
     var res = {
         start: earliestStart,
         end: latestEnd,
+        intervals: merged,
         keywords: keywords,
         orderCount: count
     };
     drugPeriodCache[cKey] = res;
     return res;
+}
+
+// 区間 [s, e] が period.intervals のいずれかと重なるか判定
+function overlapsDrugIntervals(s, e, period) {
+    if (!period) return false;
+    var ivs = (period.intervals && period.intervals.length > 0) ? period.intervals : [{ start: period.start, end: period.end }];
+    for (var i = 0; i < ivs.length; i++) {
+        var iv = ivs[i];
+        var okStart = (!s || s <= iv.end);
+        var okEnd = (!e || e >= iv.start);
+        if (okStart && okEnd) return true;
+    }
+    return false;
 }
 
 // 期間ベースの併用薬（例: 「併用薬:DOAC期間」「DOAC併用薬」）の収集
@@ -2851,8 +2889,8 @@ function getMedPeriodItemValue(colName) {
             realEnd = ord.effectiveEndDate;
         }
 
-        // オーダの服用期間 [ord.orderDate, realEnd] が対象薬剤の期間 [period.start, period.end] と重なるか
-        var overlap = !(realEnd < period.start || ord.orderDate > period.end);
+        // オーダの服用期間 [ord.orderDate, realEnd] が対象薬剤の服用期間（複数区間対応）と重なるか
+        var overlap = overlapsDrugIntervals(ord.orderDate, realEnd, period);
         if (!overlap) continue;
 
         for (var d = 0; d < ord.drugs.length; d++) {
@@ -2899,8 +2937,8 @@ function getByomeiPeriodItemValue(colName) {
         var bStart = item.startDate ? cleanDateStr(item.startDate) : "";
         var bEnd = item.endDate ? cleanDateStr(item.endDate) : "";
 
-        // 病名期間と対象薬剤期間 [period.start, period.end] の重なり判定
-        var overlap = (!bStart || bStart <= period.end) && (!bEnd || bEnd >= period.start);
+        // 病名期間と対象薬剤の服用期間（複数区間対応）の重なり判定
+        var overlap = overlapsDrugIntervals(bStart, bEnd, period);
         if (overlap) {
             var dispName = item.name;
             if (!seen[dispName]) {
@@ -2914,14 +2952,20 @@ function getByomeiPeriodItemValue(colName) {
     return matchedByomei.join(", ");
 }
 
-// 薬剤の使用期間そのものの出力（例: 「DOAC期間」「期間:DOAC」）
+// 薬剤の使用期間そのものの出力（例: 「処方期間:DOAC」「DOAC期間」：許容空白超えは複数区間に分割して出力）
 function getDrugPeriodInfoValue(colName) {
     var kw = extractPeriodDrugKeyword(colName);
     if (!kw) return "";
     var period = getDrugOverallPeriod(kw);
     if (!period) return "";
-    var days = diffDaysStr(period.start, period.end) + 1;
-    return period.start + " - " + period.end + " (" + days + "日)";
+    var ivs = (period.intervals && period.intervals.length > 0) ? period.intervals : [{ start: period.start, end: period.end }];
+    var parts = [];
+    for (var i = 0; i < ivs.length; i++) {
+        var iv = ivs[i];
+        var days = diffDaysStr(iv.start, iv.end) + 1;
+        parts.push(iv.start + " - " + iv.end + " (" + days + "日)");
+    }
+    return parts.join(", ");
 }
 
 // 入院期間・入院歴（例: 「入院期間」「入院歴」「入院回数」「最新入院」「入院:DOAC期間」「在院日数」）の出力
@@ -2963,7 +3007,7 @@ function getNyuinItemValue(colName) {
             var item = list[i];
             var nStart = item.start;
             var nEnd = item.end || getTodayStr(); // 退院日未設定なら現在進行中とみなす
-            var overlap = !(nEnd < period.start || nStart > period.end);
+            var overlap = overlapsDrugIntervals(nStart, nEnd, period);
             if (overlap) {
                 matched.push(item.disp);
             }
