@@ -966,7 +966,8 @@ function startProcess() {
         var preCols = preLines[0].split("\t");
         if (isHeaderRowLine(preCols)) {
             var headerWarns = [];
-            for (var wk = 2; wk < preCols.length; wk++) {
+            var wkStart = getHeaderItemStartIndex(preCols);
+            for (var wk = wkStart; wk < preCols.length; wk++) {
                 var wMsg = validateHeaderItem(preCols[wk]);
                 if (wMsg) headerWarns.push("・" + wMsg);
             }
@@ -1114,6 +1115,25 @@ function isHeaderRowLine(cols) {
     return true;
 }
 
+// 2列目が「基準日」「入院期間」等の日付・期間列の見出しかどうかを判定
+function isDateOrPeriodHeaderCol(colName) {
+    if (!colName) return false;
+    var s = trimStr(colName);
+    return (s === "基準日" || s === "日付" || s === "対象日" || s === "検査日" || s === "採血日" || s === "入院日" || s === "退院日" || s === "入院期間" || s === "期間" || s === "指定期間" || s === "対象期間" || s === "観察期間");
+}
+
+// 見出し行において収集項目が何列目から始まるか（基準日/入院期間列があれば2、省略されて2列目が直接収集項目なら1）
+function getHeaderItemStartIndex(cols) {
+    if (!cols || cols.length < 2) return 2;
+    var c0 = trimStr(cols[0]);
+    var c1 = trimStr(cols[1]);
+    var isC0Id = (c0 === "患者ID" || c0 === "ID" || c0 === "患者番号" || c0 === "カルテ番号");
+    if (isC0Id && c1 !== "" && !isDateOrPeriodHeaderCol(c1)) {
+        return 1;
+    }
+    return 2;
+}
+
 // 見出し行がない（データ行のみ貼付け）場合のデフォルト収集項目
 function getTargetItemsFromGui() {
     return ["年齢", "有効病名", "併用薬", "eGFR", "HbA1c"];
@@ -1258,7 +1278,8 @@ function bulkModifyLabHeaders(mode) {
         return;
     }
     var changedCount = 0;
-    for (var k = 2; k < cols.length; k++) {
+    var startK = getHeaderItemStartIndex(cols);
+    for (var k = startK; k < cols.length; k++) {
         var c = trimStr(cols[k]);
         if (!c || !isLabColumnItem(c)) continue;
         var base = extractBaseLabItemName(c);
@@ -1545,15 +1566,16 @@ function updateHeaderPreviewDisplay() {
     }
     var html = [];
     var warnMsgs = [];
+    var itemStartIdx = getHeaderItemStartIndex(cols);
     for (var i = 0; i < cols.length; i++) {
         var c = trimStr(cols[i]);
         if (!c) continue;
-        var err = (i >= 2) ? validateHeaderItem(c) : "";
+        var err = (i >= itemStartIdx) ? validateHeaderItem(c) : "";
         var bg = "#e3f2fd";
         var border = "#90caf9";
         var col = "#0d47a1";
         var label = c;
-        if (i === 0 || i === 1) {
+        if (i < itemStartIdx) {
             bg = "#eceff1";
             border = "#b0bec5";
             col = "#37474f";
@@ -1820,14 +1842,15 @@ function processNext() {
 
     if (isHeader) {
         targetItems = []; 
+        var itemStartIdx = getHeaderItemStartIndex(currentCols);
         var col0 = currentCols[0];
-        var col1 = currentCols.length > 1 ? currentCols[1] : "基準日";
+        var col1 = (itemStartIdx === 2 && currentCols.length > 1) ? currentCols[1] : "基準日";
         var hasAgeInHeader = false;
         var hasByomeiInHeader = false;
         var hasMedInHeader = false;
         var hasNyuinInHeader = false;
 
-        for (var k = 2; k < currentCols.length; k++) {
+        for (var k = itemStartIdx; k < currentCols.length; k++) {
             var cName = currentCols[k];
             if (cName === "年齢") hasAgeInHeader = true;
             if (isByomeiAllItem(cName)) hasByomeiInHeader = true;
@@ -1848,7 +1871,7 @@ function processNext() {
             targetItems.push("併用薬");
             headerRow.push("併用薬");
         }
-        for (var k = 2; k < currentCols.length; k++) {
+        for (var k = itemStartIdx; k < currentCols.length; k++) {
             var colName = currentCols[k];
             if (colName && !isBloodDateHeader(colName) && !isMedDateHeader(colName)) {
                 targetItems.push(colName);
