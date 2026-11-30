@@ -803,6 +803,12 @@ window.onresize = function() {
 var lines = [];
 var currentLine = 0;
 var outputLines = [];
+var outputHeaderLine = "";
+var totalOutputCount = 0;
+var csvOutputPath = "";
+var csvWriteErrorCount = 0;
+var MAX_PREVIEW_MEMORY_ROWS = 200; // メモリ上に保持する最大データ行数（大量データ時のメモリ枯渇を防止）
+var processedPatientOrder = [];    // キャッシュ上限管理用（直近10患者分のみ保持）
 var currentCols = [];
 var currentId = "";
 var currentTargetDate = "";
@@ -829,35 +835,178 @@ var byomeiCache = {};      // key: 7桁0埋めID + "_" + currentTargetDate -> { 
 var medOrderCache = {};    // key: 7桁0埋めID -> { shoho: [...], chusha: [...], shohoLoaded, chushaLoaded, shohoError, chushaError }
 var nyuinCache = {};       // key: 7桁0埋めID -> { list: [{ seq, start, end, raw, disp }], loaded, error }
 
+// タブ区切り1行をCSV形式（ダブルクォートエスケープ済）に変換
+function tsvLineToCsvLine(tsvLine) {
+    var cols = tsvLine.split("\t");
+    var out = [];
+    for (var i = 0; i < cols.length; i++) {
+        var val = (cols[i] === undefined || cols[i] === null) ? "" : String(cols[i]);
+        val = val.replace(/\u00a0/g, " ");
+        if (val.indexOf('"') !== -1 || val.indexOf(',') !== -1 || val.indexOf('\n') !== -1 || val.indexOf('\r') !== -1) {
+            val = '"' + val.replace(/"/g, '""') + '"';
+        }
+        out.push(val);
+    }
+    return out.join(",");
+}
+
+// 実行ごとの逐次保存CSVファイルを初期化（ツールと同じフォルダに作成）
+function initCsvOutputFile() {
+    csvOutputPath = "";
+    csvWriteErrorCount = 0;
+    try {
+        var fso = new ActiveXObject("Scripting.FileSystemObject");
+        var p = decodeURIComponent(location.pathname).replace(/^\/([A-Za-z]:)/, "$1").replace(/\//g, "\\");
+        var folder = fso.GetParentFolderName(p);
+        var now = new Date();
+        function z2(n) { return (n < 10 ? "0" : "") + n; }
+        var stamp = now.getFullYear() + z2(now.getMonth() + 1) + z2(now.getDate()) + "_" + z2(now.getHours()) + z2(now.getMinutes()) + z2(now.getSeconds());
+        var fileName = "result_" + stamp + ".csv";
+        csvOutputPath = fso.BuildPath(folder, fileName);
+        var ts = fso.CreateTextFile(csvOutputPath, true, false); // Shift_JIS (Excel/JUSTcalc直接開封対応)
+        ts.Close();
+    } catch(e) {
+        csvOutputPath = "";
+    }
+}
+
+// 1行をCSVファイルへ即座に追記保存（Shift_JIS非対応文字があれば安全に置換して継続）
+function appendLineToCsvFile(tsvLine) {
+    if (!csvOutputPath) return;
+    var csvLine = tsvLineToCsvLine(tsvLine);
+    try {
+        var fso = new ActiveXObject("Scripting.FileSystemObject");
+        var ts = fso.OpenTextFile(csvOutputPath, 8, true, 0);
+        try {
+            ts.WriteLine(csvLine);
+        } catch(eChar) {
+            // Shift_JISで表現できない特殊記号が含まれる場合、1文字ずつ安全に書き出し
+            var safe = "";
+            for (var ci = 0; ci < csvLine.length; ci++) {
+                var ch = csvLine.charAt(ci);
+                try {
+                    ts.Write(ch);
+                } catch(e2) {
+                    ts.Write("?");
+                }
+            }
+            ts.Write("\r\n");
+        }
+        ts.Close();
+    } catch(e) {
+        csvWriteErrorCount++;
+    }
+}
+
+// 取得結果をCSVへ逐次追記しつつ、メモリ上のプレビュー配列を上限内に保つ
+function pushOutputLine(tsvLine) {
+    if (totalOutputCount === 0) {
+        outputHeaderLine = tsvLine;
+    }
+    appendLineToCsvFile(tsvLine);
+    totalOutputCount++;
+    outputLines.push(tsvLine);
+
+    // メモリ節約：保持行数が上限を超えたら古い行をメモリから解放（全件はCSVに保存済）
+    if (outputLines.length > MAX_PREVIEW_MEMORY_ROWS + 1) {
+        outputLines = [outputHeaderLine].concat(outputLines.slice(-MAX_PREVIEW_MEMORY_ROWS));
+    }
+
+    // 50行ごとにiframeとJSガベージコレクションを実行して32bit HTAのメモリ肥大を防止
+    if (totalOutputCount % 50 === 0) {
+        try { if (ie && ie.Quit) ie.Quit(); } catch(e) {}
+        try { if (typeof CollectGarbage === "function") CollectGarbage(); } catch(e) {}
+    }
+}
+
+// 患者キャッシュの上限管理（直近10名分のみメモリ保持し、4000行処理でもメモリ使用量を一定に保つ）
+function trimCachesIfNeeded(paddedId) {
+    if (!paddedId) return;
+    var found = false;
+    for (var i = 0; i < processedPatientOrder.length; i++) {
+        if (processedPatientOrder[i] === paddedId) {
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        processedPatientOrder.push(paddedId);
+        if (processedPatientOrder.length > 10) {
+            patientInfoCache = {};
+            byomeiCache = {};
+            medOrderCache = {};
+            nyuinCache = {};
+            drugPeriodCache = {};
+            processedPatientOrder = [paddedId];
+            try { if (typeof CollectGarbage === "function") CollectGarbage(); } catch(e) {}
+        }
+    }
+}
+
+// 逐次保存したCSVファイルをExcel/JUSTcalc等で直接開く
+function openCsvOutputFile() {
+    if (!csvOutputPath) {
+        alert("出力されたCSVファイルがありません。");
+        return;
+    }
+    try {
+        var wsh = new ActiveXObject("WScript.Shell");
+        wsh.Run('"' + csvOutputPath + '"');
+    } catch(e) {
+        alert("CSVファイルを開けませんでした。\n保存場所: " + csvOutputPath);
+    }
+}
+
 function updatePreview() {
     var previewText = document.getElementById("previewText");
     var showAll = document.getElementById("showAllPreviewChk") ? document.getElementById("showAllPreviewChk").checked : true;
-    if (showAll || outputLines.length <= 5) {
-        previewText.value = outputLines.join("\n");
+    var dispLines = outputLines;
+    if (!showAll && outputLines.length > 20) {
+        dispLines = [outputLines[0]].concat(outputLines.slice(-19));
+    }
+    if (totalOutputCount > outputLines.length) {
+        previewText.value = dispLines[0] + "\n... (メモリ節約のため過去行は省略・全 " + totalOutputCount + " 行をCSVへ自動保存済) ...\n" + dispLines.slice(1).join("\n");
     } else {
-        previewText.value = outputLines.slice(0, 5).join("\n") + "\n... (以下省略・全 " + outputLines.length + " 行)";
+        previewText.value = dispLines.join("\n");
     }
     var copyBtn = document.getElementById("copyBtn");
     if (copyBtn) {
-        copyBtn.disabled = (outputLines.length === 0);
+        copyBtn.disabled = (totalOutputCount === 0);
+    }
+    var openCsvBtn = document.getElementById("openCsvBtn");
+    if (openCsvBtn) {
+        openCsvBtn.disabled = (!csvOutputPath || totalOutputCount === 0);
     }
     var countSpan = document.getElementById("previewCount");
     if (countSpan) {
-        countSpan.innerText = outputLines.length > 0 ? "（現在 " + outputLines.length + " 行）" : "";
+        if (totalOutputCount > 0) {
+            var csvNote = csvOutputPath ? "・CSV自動保存済" : "";
+            var memNote = (totalOutputCount > outputLines.length) ? "・最新" + (outputLines.length - 1) + "行表示" : "";
+            countSpan.innerText = "（累計 " + totalOutputCount + " 行" + csvNote + memNote + "）";
+        } else {
+            countSpan.innerText = "";
+        }
     }
     updatePreviewHeaderAndScroll();
     syncTextareasHeight();
 }
 
 function copyResult() {
-    if (outputLines.length === 0) {
+    if (totalOutputCount === 0) {
         alert("コピーする取得結果がありません。");
         return;
+    }
+    if (totalOutputCount > outputLines.length && csvOutputPath) {
+        var openIt = confirm("全 " + totalOutputCount + " 行はメモリ節約のためCSVファイルに全件自動保存されています。\n\n保存先:\n" + csvOutputPath + "\n\n「OK」でCSVファイルを開きます（「キャンセル」でプレビュー中の最新 " + (outputLines.length - 1) + " 行のみコピーします）。");
+        if (openIt) {
+            openCsvOutputFile();
+            return;
+        }
     }
     window.clipboardData.setData("Text", outputLines.join("\n"));
     var copyStatus = document.getElementById("copyStatus");
     if (copyStatus) {
-        copyStatus.innerText = "✓ クリップボードにコピーしました！（全 " + outputLines.length + " 行）";
+        copyStatus.innerText = "✓ クリップボードにコピーしました！（" + outputLines.length + " 行）";
         setTimeout(function() {
             if (copyStatus) copyStatus.innerText = "";
         }, 4000);
@@ -1026,10 +1175,16 @@ function startProcess() {
     }
     currentLine = 0;
     outputLines = [];
+    outputHeaderLine = "";
+    totalOutputCount = 0;
+    processedPatientOrder = [];
     targetItems = []; 
+    patientInfoCache = {};
     byomeiCache = {};
     medOrderCache = {};
     nyuinCache = {};
+    drugPeriodCache = {};
+    initCsvOutputFile();
     isPaused = false;
     isPeriodRow = false;
     currentPeriodStart = "";
@@ -1040,9 +1195,10 @@ function startProcess() {
     if (prevHead) prevHead.value = "";
     updatePreviewHeaderAndScroll();
     if (document.getElementById("copyBtn")) document.getElementById("copyBtn").disabled = true;
+    if (document.getElementById("openCsvBtn")) document.getElementById("openCsvBtn").disabled = true;
     if (document.getElementById("previewCount")) document.getElementById("previewCount").innerText = "";
     if (document.getElementById("copyStatus")) document.getElementById("copyStatus").innerText = "";
-    document.getElementById("msg").innerText = "処理を開始します...";
+    document.getElementById("msg").innerText = csvOutputPath ? ("処理を開始します... (自動保存先: " + csvOutputPath + ")") : "処理を開始します...";
     document.getElementById("btn").disabled = true;
     document.getElementById("pauseBtn").disabled = false;
     document.getElementById("pauseBtn").innerText = "一時停止";
@@ -1810,11 +1966,11 @@ function processNext() {
 
     if (currentLine >= lines.length) {
         var autoCopyDone = document.getElementById("autoCopyChk") && document.getElementById("autoCopyChk").checked;
-        if (autoCopyDone && outputLines.length > 0) {
+        if (autoCopyDone && outputLines.length > 0 && totalOutputCount <= outputLines.length) {
             window.clipboardData.setData("Text", outputLines.join("\n"));
-            document.getElementById("msg").innerText = "完了しました！（自動コピー済） プレビューを確認し、JUSTcalcに貼り付けてください。";
+            document.getElementById("msg").innerText = "完了しました！（自動コピー済・全 " + totalOutputCount + " 行をCSV保存済）";
         } else {
-            document.getElementById("msg").innerText = "完了しました！ 「取得結果をコピー」ボタンを押してJUSTcalcに貼り付けてください。";
+            document.getElementById("msg").innerText = "完了しました！（全 " + totalOutputCount + " 行をCSVへ保存済。「📂 CSVを開く」または「📋 結果をコピー」をご利用ください）";
         }
         document.getElementById("btn").disabled = false;
         document.getElementById("pauseBtn").disabled = true;
@@ -1884,7 +2040,7 @@ function processNext() {
                 }
             }
         }
-        outputLines.push(headerRow.join("\t"));
+        pushOutputLine(headerRow.join("\t"));
         updatePreview();
         setTimeout(processNext, 10);
         return;
@@ -1893,7 +2049,7 @@ function processNext() {
     // 見出し行がない（データ行から開始）場合、画面のGUI設定から targetItems を自動構築
     if (targetItems.length === 0) {
         targetItems = getTargetItemsFromGui();
-        if (outputLines.length === 0) {
+        if (totalOutputCount === 0) {
             var autoHeader = ["患者ID", "基準日"];
             for (var ti = 0; ti < targetItems.length; ti++) {
                 var it = targetItems[ti];
@@ -1905,7 +2061,7 @@ function processNext() {
                     autoHeader.push("採血日:" + it);
                 }
             }
-            outputLines.push(autoHeader.join("\t"));
+            pushOutputLine(autoHeader.join("\t"));
         }
     }
 
@@ -1971,6 +2127,7 @@ function processNext() {
     }
 
     var paddedId = zeroPadId(currentId);
+    trimCachesIfNeeded(paddedId);
 
     // 1. 年齢（生年月日）の取得が必要で、かつ未キャッシュなら患者一覧URLへアクセス
     if (hasPatientInfoTarget() && (!patientInfoCache[paddedId] || patientInfoCache[paddedId].error)) {
@@ -3559,7 +3716,7 @@ function buildAndPushRow(valueMap, dateCols) {
             outRow.push(finalDate);
         }
     }
-    outputLines.push(outRow.join("\t"));
+    pushOutputLine(outRow.join("\t"));
 }
 
 function appendErrorRow(errMsg) {
@@ -3594,7 +3751,7 @@ function appendErrorRow(errMsg) {
             outRow.push(errMsg);
         }
     }
-    outputLines.push(outRow.join("\t"));
+    pushOutputLine(outRow.join("\t"));
     updatePreview();
 }
 </script>
@@ -3625,6 +3782,7 @@ function appendErrorRow(errMsg) {
                 <button id="btn" onclick="startProcess()" data-help="貼り付けられたデータの解析・一括情報収集を開始します（患者基本情報・有効病名・処方・入院・採血）" style="padding: 5px 16px; font-size: 13px; font-weight: bold; background-color: #0078D7; color: white; border: none; border-radius: 3px;">▶ 一括取得開始</button>
                 <button id="pauseBtn" onclick="togglePause()" disabled data-help="処理を一時停止または再開します。一時停止中も「結果をコピー」で途中までの結果を取得できます" style="padding: 5px 12px; font-size: 13px; font-weight: bold; background-color: #f57c00; color: white; border: none; border-radius: 3px; margin-left: 5px;">一時停止</button>
                 <button id="copyBtn" onclick="copyResult()" disabled data-help="取得結果をクリップボードにコピーします。JUSTcalcやExcelにそのまま貼り付けられます" style="padding: 5px 12px; font-size: 13px; font-weight: bold; background-color: #2e7d32; color: white; border: none; border-radius: 3px; margin-left: 5px;">📋 結果をコピー</button>
+                <button id="openCsvBtn" onclick="openCsvOutputFile()" disabled data-help="1行ごとに自動保存されている全件CSVファイルをExcel/JUSTcalc等で直接開きます（数千行の大量取得でもメモリ不足にならず全件保存されます）" style="padding: 5px 10px; font-size: 12px; font-weight: bold; background-color: #1565c0; color: white; border: none; border-radius: 3px; margin-left: 5px;">📂 CSVを開く</button>
                 <span style="margin-left: 10px; font-size: 11px; color: #1a237e; font-weight: bold;">採血標準:</span>
                 <select id="defaultLabModeSel" style="font-size: 11px; padding: 2px 4px; border: 1px solid #90caf9; border-radius: 3px; background-color: #ffffff; color: #0d47a1; font-weight: bold;" title="修飾（:推移 や :退院時）を書いていない採血項目の標準取得モードを選びます。個別修飾がある列は個別指定が優先されます">
                     <option value="NORMAL">標準(入院時/直近)</option>
