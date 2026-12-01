@@ -570,6 +570,16 @@
         });
     }
 
+    function normalizeWard(w) {
+        if (!w) return "";
+        var s = toHalfWidth(String(w)).toUpperCase();
+        s = s.replace(/[\s　]+/g, '');
+        if (s === "3A" || s === "3B" || s === "3A･3B" || s === "3A/3B" || s === "3A・3B") {
+            return "3A・3B";
+        }
+        return s;
+    }
+
     function autoExcludeOldPatients(dataObj) {
         var todayTime = new Date().getTime();
         for (var k in dataObj) {
@@ -627,12 +637,10 @@
                             
                             // Normalize existing ward data
                             if (p.ward) {
-                                p.ward = toHalfWidth(String(p.ward)).toUpperCase().replace(/^\s+|\s+$/g, '');
-                                if (p.ward === "3A" || p.ward === "3B") p.ward = "3A・3B";
+                                p.ward = normalizeWard(p.ward);
                             }
                             if (p.currentWard) {
-                                p.currentWard = toHalfWidth(String(p.currentWard)).toUpperCase().replace(/^\s+|\s+$/g, '');
-                                if (p.currentWard === "3A" || p.currentWard === "3B") p.currentWard = "3A・3B";
+                                p.currentWard = normalizeWard(p.currentWard);
                             }
                             
                             if (p.drug && p.drug.indexOf(" / ") !== -1) {
@@ -900,9 +908,7 @@
             
             var department = cols.length > 7 && cols[7] ? String(cols[7]).replace(/^\s+|\s+$/g, '') : "";
             var doctor = cols.length > 8 && cols[8] ? String(cols[8]).replace(/^\s+|\s+$/g, '') : "";
-            var ward = cols.length > 9 && cols[9] ? String(cols[9]).replace(/^\s+|\s+$/g, '') : "";
-            ward = toHalfWidth(ward).toUpperCase();
-            if (ward === "3A" || ward === "3B") ward = "3A・3B";
+            var ward = cols.length > 9 && cols[9] ? normalizeWard(cols[9]) : "";
 
             if (!id) continue;
             
@@ -1367,11 +1373,8 @@
         for (var key in patientData) {
             if (patientData.hasOwnProperty(key)) {
                 var p = patientData[key];
-                var w = p.currentWard || p.ward;
+                var w = normalizeWard(p.currentWard || p.ward);
                 if (!w) continue;
-                if (w === "3A" || w === "3B") {
-                    w = "3A・3B";
-                }
                 var found = false;
                 for(var j=0; j<predefinedOrder.length; j++) {
                     if (predefinedOrder[j] === w) { found = true; break; }
@@ -1416,8 +1419,8 @@
         for (var k = 0; k < keys.length; k++) {
             var p = patientData[keys[k]];
             
-            var origWard = p.ward || "";
-            var currWard = p.currentWard || p.ward || "";
+            var origWard = normalizeWard(p.ward);
+            var currWard = normalizeWard(p.currentWard || p.ward);
             var origDept = p.department || "";
             var currDept = (p.currentDept !== undefined && p.currentDept !== null && p.currentDept !== "") ? p.currentDept : (p.department || "");
             var origDoctor = p.doctor || "";
@@ -1571,11 +1574,10 @@
             if (searchInput !== "" && searchText.indexOf(searchInput) === -1) continue;
 
             if (selectedWards.length > 0) {
-                var effWard = p.currentWard || p.ward;
-                if (effWard === "3A" || effWard === "3B") effWard = "3A・3B";
+                var effWard = normalizeWard(p.currentWard || p.ward);
                 var wardMatch = false;
                 for(var j=0; j<selectedWards.length; j++) {
-                    if (effWard === selectedWards[j]) wardMatch = true;
+                    if (effWard === normalizeWard(selectedWards[j])) wardMatch = true;
                 }
                 if (!wardMatch) continue;
             }
@@ -1596,10 +1598,8 @@
                 var vA, vB;
                 
                 if (currentSortCol === 'ward') {
-                    vA = pA.currentWard || pA.ward || "";
-                    vB = pB.currentWard || pB.ward || "";
-                    if (vA === "3A" || vA === "3B") vA = "3A・3B";
-                    if (vB === "3A" || vB === "3B") vB = "3A・3B";
+                    vA = normalizeWard(pA.currentWard || pA.ward);
+                    vB = normalizeWard(pB.currentWard || pB.ward);
                 } else if (currentSortCol === 'age') {
                     vA = parseInt(pA.age, 10); if(isNaN(vA)) vA = -1;
                     vB = parseInt(pB.age, 10); if(isNaN(vB)) vB = -1;
@@ -1739,11 +1739,13 @@
             if (hasMultiple) rowClasses.push("multi-drug-row");
             row.className = rowClasses.join(" ");
 
-            var safeWard = escapeHtml(p.ward);
-            if (p.currentWard && p.currentWard !== p.ward) {
-                safeWard = "<span style='text-decoration:line-through; color:#999;'>" + safeWard + "</span><br><span style='color:#e74c3c; font-weight:bold;'>➡️現在: " + escapeHtml(p.currentWard) + "</span>";
-            } else if (p.currentWard && p.currentWard === p.ward) {
-                safeWard = safeWard + "<br><span style='color:#27ae60; font-size:10px; font-weight:bold;'>✓現在も" + escapeHtml(p.currentWard) + "</span>";
+            var normWard = normalizeWard(p.ward);
+            var normCurrentWard = normalizeWard(p.currentWard);
+            var safeWard = escapeHtml(normWard);
+            if (normCurrentWard && normCurrentWard !== normWard) {
+                safeWard = "<span style='text-decoration:line-through; color:#999;'>" + safeWard + "</span><br><span style='color:#e74c3c; font-weight:bold;'>➡️現在: " + escapeHtml(normCurrentWard) + "</span>";
+            } else if (normCurrentWard && normCurrentWard === normWard) {
+                safeWard = safeWard + "<br><span style='color:#27ae60; font-size:10px; font-weight:bold;'>✓現在も" + escapeHtml(normCurrentWard) + "</span>";
             }
             
             var deptDisplay = escapeHtml(p.department);
@@ -2105,7 +2107,7 @@
                         var bdText = patientTds[4].innerText || patientTds[4].textContent || "";
                         match = bdText.match(/((?:18|19|20)\d{2})[\/\年]\s*(\d{1,2})[\/\月]\s*(\d{1,2})/);
                         
-                        var wardText = (patientTds[8].innerText || patientTds[8].textContent || "").replace(/^\s+|\s+$/g, '').replace(/　/g, '');
+                        var wardText = normalizeWard(patientTds[8].innerText || patientTds[8].textContent || "");
                         var deptText = (patientTds[10].innerText || patientTds[10].textContent || "").replace(/^\s+|\s+$/g, '').replace(/　/g, '');
                         var docText = (patientTds[11].innerText || patientTds[11].textContent || "").replace(/^\s+|\s+$/g, '').replace(/　/g, '');
                         
@@ -2318,7 +2320,7 @@
                             var bdText = patientTds[4].innerText || patientTds[4].textContent || "";
                             match = bdText.match(/((?:18|19|20)\d{2})[\/\年]\s*(\d{1,2})[\/\月]\s*(\d{1,2})/);
                             
-                            var wardText = (patientTds[8].innerText || patientTds[8].textContent || "").replace(/^\s+|\s+$/g, '').replace(/　/g, '');
+                            var wardText = normalizeWard(patientTds[8].innerText || patientTds[8].textContent || "");
                             var deptText = (patientTds[10].innerText || patientTds[10].textContent || "").replace(/^\s+|\s+$/g, '').replace(/　/g, '');
                             var docText = (patientTds[11].innerText || patientTds[11].textContent || "").replace(/^\s+|\s+$/g, '').replace(/　/g, '');
                             
