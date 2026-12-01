@@ -154,8 +154,16 @@ function calculateAge(birthDateStr, targetDateStr) {
     return String(age);
 }
 
-function isProfileItem(colName) {
+function isBasicProfileItem(colName) {
     return (colName === "年齢" || colName === "生年月日" || colName === "性別" || colName === "性" || colName === "血液型");
+}
+
+function isDetailInfoItem(colName) {
+    return (colName === "死亡日" || colName === "死亡日付" || colName === "死亡" || colName === "身長" || colName === "体重" || colName === "BMI" || colName === "最終来院日");
+}
+
+function isProfileItem(colName) {
+    return (isBasicProfileItem(colName) || isDetailInfoItem(colName));
 }
 
 function isByomeiAllItem(colName) {
@@ -831,6 +839,7 @@ var excludePrnEnabled = true;      // 併用薬から頓用薬を除外（初期
 var excludeTopicalEnabled = true;  // 併用薬から外用薬を除外（初期値ON）
 var fetchMedEnabled = true;
 var patientInfoCache = {}; // key: 7桁0埋めID -> { found, birthDate, listAge, sex }
+var detailInfoCache = {};  // key: 7桁0埋めID -> { deathDate, height, weight, lastVisitDate, error }
 var byomeiCache = {};      // key: 7桁0埋めID + "_" + currentTargetDate -> { list: [{name, suspected, startDate, endDate}], error }
 var medOrderCache = {};    // key: 7桁0埋めID -> { shoho: [...], chusha: [...], shohoLoaded, chushaLoaded, shohoError, chushaError }
 var nyuinCache = {};       // key: 7桁0埋めID -> { list: [{ seq, start, end, raw, disp }], loaded, error }
@@ -933,6 +942,7 @@ function trimCachesIfNeeded(paddedId) {
         processedPatientOrder.push(paddedId);
         if (processedPatientOrder.length > 10) {
             patientInfoCache = {};
+            detailInfoCache = {};
             byomeiCache = {};
             medOrderCache = {};
             nyuinCache = {};
@@ -1180,6 +1190,7 @@ function startProcess() {
     processedPatientOrder = [];
     targetItems = []; 
     patientInfoCache = {};
+    detailInfoCache = {};
     byomeiCache = {};
     medOrderCache = {};
     nyuinCache = {};
@@ -1208,7 +1219,14 @@ function startProcess() {
 
 function hasPatientInfoTarget() {
     for (var i = 0; i < targetItems.length; i++) {
-        if (isProfileItem(targetItems[i])) return true;
+        if (isBasicProfileItem(targetItems[i])) return true;
+    }
+    return false;
+}
+
+function hasDetailInfoTarget() {
+    for (var i = 0; i < targetItems.length; i++) {
+        if (isDetailInfoItem(targetItems[i])) return true;
     }
     return false;
 }
@@ -2146,12 +2164,12 @@ function processNext() {
             setTimeout(waitForInfoLoad, 100);
         } catch(e) {
             patientInfoCache[paddedId] = { found: false, birthDate: "", listAge: "", sex: "", error: true };
-            proceedToByomeiOrNext();
+            proceedToDetailInfoOrNext();
         }
         return;
     }
 
-    proceedToByomeiOrNext();
+    proceedToDetailInfoOrNext();
 }
 
 function waitForInfoLoad() {
@@ -2189,6 +2207,94 @@ function waitForInfoLoad() {
     } catch(e) {
         var paddedIdErr = zeroPadId(currentId);
         patientInfoCache[paddedIdErr] = { found: false, birthDate: "", listAge: "", sex: "", bloodType: "", error: true };
+    }
+
+    proceedToDetailInfoOrNext();
+}
+
+// 1-2. 患者詳細情報（死亡日・身長・体重・最終来院日）の取得
+function proceedToDetailInfoOrNext() {
+    var paddedId = zeroPadId(currentId);
+    if (hasDetailInfoTarget() && (!detailInfoCache[paddedId] || detailInfoCache[paddedId].error)) {
+        document.getElementById("msg").innerText = currentLine + " 行目を処理中... (ID: " + currentId + " の詳細情報・死亡日を取得中)";
+        var detailUrl = "http://10.5.171.42:8082/karte/kanja_profile/parts/kanja_detail_info.php"
+                      + "?kanja_id=" + encodeURIComponent(currentId)
+                      + "&user_id=16622"
+                      + "&section_code="
+                      + "&_t=" + new Date().getTime();
+        try {
+            ie.Navigate(detailUrl);
+            setTimeout(waitForDetailInfoLoad, 100);
+        } catch(e) {
+            detailInfoCache[paddedId] = { deathDate: "", height: "", weight: "", lastVisitDate: "", error: true };
+            proceedToByomeiOrNext();
+        }
+        return;
+    }
+
+    proceedToByomeiOrNext();
+}
+
+function waitForDetailInfoLoad() {
+    var paddedId = zeroPadId(currentId);
+    try {
+        if (ie.Busy || ie.readyState !== 4) {
+            setTimeout(waitForDetailInfoLoad, 150);
+            return;
+        }
+
+        var doc = ie.Document;
+        var bodyHtml = (doc && doc.body) ? (doc.body.innerHTML || "") : "";
+        var bodyTxt = stripHtmlTags(bodyHtml);
+
+        var deathDate = "";
+        var dm = bodyTxt.match(/死亡日付[:：]\s*(\d{4}[\/\-年]\d{1,2}[\/\-月]\d{1,2}日?)/);
+        if (dm) {
+            deathDate = cleanDateStr(dm[1]);
+        }
+
+        var height = "";
+        var weight = "";
+        var lastVisitDate = "";
+
+        // テーブル行から身長・体重・最終来院日（全科の最新日）を抽出
+        var trChunks = bodyHtml.split(/<tr\b[^>]*>/i);
+        var inLastVisitTable = false;
+        for (var r = 1; r < trChunks.length; r++) {
+            var cells = extractRowCellsFromTrHtml(trChunks[r]);
+            if (cells.length === 0) continue;
+            var c0 = cells[0];
+            if (c0.indexOf("最終来院日") !== -1) {
+                inLastVisitTable = true;
+                continue;
+            }
+            if (c0.indexOf("血液型") !== -1 || c0.indexOf("身体情報") !== -1 || c0.indexOf("透析情報") !== -1) {
+                inLastVisitTable = false;
+                continue;
+            }
+            if (c0.indexOf("身長") === 0 && cells.length >= 2 && cells[1]) {
+                height = cells[1];
+            } else if (c0.indexOf("体重") === 0 && cells.length >= 2 && cells[1]) {
+                weight = cells[1];
+            } else if (inLastVisitTable) {
+                for (var ci = 1; ci < cells.length; ci++) {
+                    var cd = cleanDateStr(cells[ci]);
+                    if (cd && (lastVisitDate === "" || cd > lastVisitDate)) {
+                        lastVisitDate = cd;
+                    }
+                }
+            }
+        }
+
+        detailInfoCache[paddedId] = {
+            deathDate: deathDate,
+            height: height,
+            weight: weight,
+            lastVisitDate: lastVisitDate,
+            error: false
+        };
+    } catch(e) {
+        detailInfoCache[paddedId] = { deathDate: "", height: "", weight: "", lastVisitDate: "", error: true };
     }
 
     proceedToByomeiOrNext();
@@ -3616,6 +3722,24 @@ function mergeLabDataObj(map, key, newObj) {
 
 function getProfileItemValue(colName) {
     var paddedId = zeroPadId(currentId);
+    if (isDetailInfoItem(colName)) {
+        var dInfo = detailInfoCache[paddedId];
+        if (!dInfo) return "";
+        if (dInfo.error) return "詳細取得エラー";
+        if (colName === "死亡日" || colName === "死亡日付" || colName === "死亡") return dInfo.deathDate || "";
+        if (colName === "身長") return dInfo.height || "";
+        if (colName === "体重") return dInfo.weight || "";
+        if (colName === "最終来院日") return dInfo.lastVisitDate || "";
+        if (colName === "BMI") {
+            var h = parseFloat(dInfo.height);
+            var w = parseFloat(dInfo.weight);
+            if (!isNaN(h) && !isNaN(w) && h > 0) {
+                return (w / ((h / 100) * (h / 100))).toFixed(1);
+            }
+            return "";
+        }
+        return "";
+    }
     var pInfo = patientInfoCache[paddedId];
     if (!pInfo || !pInfo.found) return "該当なし";
     if (colName === "生年月日") return pInfo.birthDate || "";
@@ -3844,7 +3968,7 @@ function appendErrorRow(errMsg) {
                 <tr style="background-color: #ede7f6;">
                     <td style="border: 1px solid #cfd8dc; padding: 3px 6px; font-weight: bold; color: #4a148c;">🟣 基本・入院</td>
                     <td style="border: 1px solid #cfd8dc; padding: 3px 6px;">
-                        <code>年齢</code> ／ <code>性別</code> ／ <code>生年月日</code> ／ <code>入院期間</code> ／ <code>入院回数</code> ／ <code>最新入院</code> ／ <code>在院日数</code> ／ <code>入院:DOAC期間</code>
+                        <code>年齢</code> ／ <code>性別</code> ／ <code>生年月日</code> ／ <code>死亡日</code> ／ <code>最終来院日</code> ／ <code>身長</code> ／ <code>体重</code> ／ <code>BMI</code> ／ <code>入院期間</code> ／ <code>入院回数</code> ／ <code>最新入院</code> ／ <code>在院日数</code> ／ <code>入院:DOAC期間</code>
                     </td>
                 </tr>
                 <tr style="background-color: #ffebee;">
@@ -3885,6 +4009,11 @@ function appendErrorRow(errMsg) {
                 <button type="button" class="btn-palette" onclick="onPaletteItemClick('年齢')" data-help="患者基本情報から基準日時点での満年齢を取得します（入院期間指定時は期間終了日時点）">＋ 年齢</button>
                 <button type="button" class="btn-palette" onclick="onPaletteItemClick('性別')" data-help="患者基本情報から性別（男／女）を取得します">＋ 性別</button>
                 <button type="button" class="btn-palette" onclick="onPaletteItemClick('生年月日')" data-help="患者基本情報から生年月日を取得します">＋ 生年月日</button>
+                <button type="button" class="btn-palette" onclick="onPaletteItemClick('死亡日')" style="background-color: #f3e5f5; border-color: #ce93d8; color: #4a148c;" data-help="患者詳細情報（kanja_detail_info）から死亡日付（YYYY/MM/DD）を取得します（生存・未登録時は空欄）">＋ 死亡日</button>
+                <button type="button" class="btn-palette" onclick="onPaletteItemClick('最終来院日')" style="background-color: #f3e5f5; border-color: #ce93d8; color: #4a148c;" data-help="患者詳細情報から全診療科を通じた最新の来院日・退院日を取得します（予後・打ち切り確認に便利）">＋ 最終来院日</button>
+                <button type="button" class="btn-palette" onclick="onPaletteItemClick('身長')" data-help="患者詳細情報（身体情報）から最新の身長[cm]を取得します">＋ 身長</button>
+                <button type="button" class="btn-palette" onclick="onPaletteItemClick('体重')" data-help="患者詳細情報（身体情報）から最新の体重[kg]を取得します">＋ 体重</button>
+                <button type="button" class="btn-palette" onclick="onPaletteItemClick('BMI')" data-help="患者詳細情報の身長・体重からBMIを自動計算して出力します">＋ BMI</button>
                 <button type="button" class="btn-palette" onclick="onPaletteItemClick('有効病名')" data-help="基準日時点で有効な全病名を取得します（入院期間指定時は入院中に有効だった病名のみ）">＋ 有効病名</button>
                 <button type="button" class="btn-palette" onclick="onPaletteItemClick('併用薬')" data-help="基準日時点で処方されていた併用薬を取得します（入院期間指定時は入院中に処方された薬剤のみ）">＋ 併用薬(基準日時点)</button>
                 <button type="button" class="btn-palette" onclick="onPaletteItemClick('入院期間')" data-help="過去すべての入院期間（開始日 - 終了日）を全件取得します">＋ 入院期間(全件)</button>
