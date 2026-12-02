@@ -859,7 +859,17 @@ function tsvLineToCsvLine(tsvLine) {
     return out.join(",");
 }
 
-// 実行ごとの逐次保存CSVファイルを初期化（ツールと同じフォルダに作成）
+// ファイル名に使用できないWindows禁止文字を安全な文字に変換
+function sanitizeFileNamePart(str) {
+    if (!str) return "";
+    return String(str)
+        .replace(/[:：]/g, "-")
+        .replace(/[\\\/\*\?"<>\|｜\s\u3000]+/g, "_")
+        .replace(/_+/g, "_")
+        .replace(/^_+|_+$/g, "");
+}
+
+// 実行ごとの逐次保存CSVファイルを初期化（見出し項目・条件・データ件数をファイル名に反映）
 function initCsvOutputFile() {
     csvOutputPath = "";
     csvWriteErrorCount = 0;
@@ -867,11 +877,79 @@ function initCsvOutputFile() {
         var fso = new ActiveXObject("Scripting.FileSystemObject");
         var p = decodeURIComponent(location.pathname).replace(/^\/([A-Za-z]:)/, "$1").replace(/\//g, "\\");
         var folder = fso.GetParentFolderName(p);
-        var now = new Date();
-        function z2(n) { return (n < 10 ? "0" : "") + n; }
-        var stamp = now.getFullYear() + z2(now.getMonth() + 1) + z2(now.getDate()) + "_" + z2(now.getHours()) + z2(now.getMinutes()) + z2(now.getSeconds());
-        var fileName = "result_" + stamp + ".csv";
-        csvOutputPath = fso.BuildPath(folder, fileName);
+
+        // 1. 入力データから見出し項目・データ件数・入院期間指定の有無を集計
+        var headerItems = [];
+        var dataCount = 0;
+        var hasPeriodInput = false;
+        var headerFound = false;
+
+        for (var i = 0; i < lines.length; i++) {
+            var ln = trimStr(lines[i]);
+            if (!ln) continue;
+            var cols = ln.split("\t");
+            if (!headerFound && i === 0 && isHeaderRowLine(cols)) {
+                headerFound = true;
+                var startIdx = getHeaderItemStartIndex(cols);
+                if (startIdx === 2 && cols.length > 1 && trimStr(cols[1]).indexOf("入院期間") !== -1) {
+                    hasPeriodInput = true;
+                }
+                for (var k = startIdx; k < cols.length; k++) {
+                    var cname = trimStr(cols[k]);
+                    if (cname && !isBloodDateHeader(cname) && !isMedDateHeader(cname)) {
+                        headerItems.push(cname);
+                    }
+                }
+            } else {
+                dataCount++;
+                if (!hasPeriodInput && cols.length >= 2) {
+                    if (parseDatePeriod(cols[0]) || parseDatePeriod(cols[1])) {
+                        hasPeriodInput = true;
+                    }
+                }
+            }
+        }
+        if (headerItems.length === 0) {
+            headerItems = getTargetItemsFromGui();
+        }
+
+        // 2. ファイル名パーツを組み立て（先頭4項目＋残件数＋条件＋データ件数）
+        var nameParts = [];
+        if (hasPeriodInput) {
+            nameParts.push("入院期間");
+        }
+        var maxShow = 4;
+        var itemParts = [];
+        for (var j = 0; j < headerItems.length && j < maxShow; j++) {
+            var sp = sanitizeFileNamePart(headerItems[j]);
+            if (sp.length > 18) sp = sp.substring(0, 18);
+            if (sp) itemParts.push(sp);
+        }
+        if (itemParts.length > 0) {
+            nameParts.push(itemParts.join("_"));
+        }
+        if (headerItems.length > maxShow) {
+            nameParts.push("他" + (headerItems.length - maxShow) + "項目");
+        }
+        if (defaultLabMode === "HISTORY") {
+            nameParts.push("標準推移");
+        } else if (defaultLabMode === "LAST") {
+            nameParts.push("標準退院時");
+        }
+        nameParts.push(dataCount + "件");
+
+        var baseName = nameParts.join("_");
+        if (!baseName) baseName = "取得結果";
+        if (baseName.length > 90) baseName = baseName.substring(0, 90);
+
+        // 3. 同名ファイルが既にある場合は (2), (3)... を付けて上書き防止
+        var candidate = fso.BuildPath(folder, baseName + ".csv");
+        var seq = 2;
+        while (fso.FileExists(candidate) && seq < 1000) {
+            candidate = fso.BuildPath(folder, baseName + "(" + seq + ").csv");
+            seq++;
+        }
+        csvOutputPath = candidate;
         var ts = fso.CreateTextFile(csvOutputPath, true, false); // Shift_JIS (Excel/JUSTcalc直接開封対応)
         ts.Close();
     } catch(e) {
