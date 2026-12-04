@@ -1861,6 +1861,48 @@
         return id;
     }
 
+    function normalizePatientId(id) {
+        if (id === null || id === undefined) return "";
+        var s = toHalfWidth(String(id)).replace(/[\s　]+/g, '');
+        if (/^\d+$/.test(s)) {
+            return s.replace(/^0+(?=\d)/, '');
+        }
+        return s;
+    }
+
+    function isExactPatientIdMatch(cellText, targetId) {
+        if (!cellText) return false;
+        var normTarget = normalizePatientId(targetId);
+        if (!normTarget) return false;
+        var half = toHalfWidth(String(cellText));
+        var numTokens = half.match(/\d+/g);
+        if (numTokens) {
+            for (var i = 0; i < numTokens.length; i++) {
+                if (normalizePatientId(numTokens[i]) === normTarget) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return half.replace(/[\s　]+/g, '') === normTarget;
+    }
+
+    function findExactIdIndexInText(fullText, targetId) {
+        if (!fullText) return -1;
+        var normTarget = normalizePatientId(targetId);
+        if (!normTarget) return -1;
+        var half = toHalfWidth(String(fullText));
+        if (/^\d+$/.test(normTarget)) {
+            var re = new RegExp("(^|[^\\d])0*" + normTarget + "(?=[^\\d]|$)");
+            var m = re.exec(half);
+            if (m) {
+                return m.index + (m[1] ? m[1].length : 0);
+            }
+            return -1;
+        }
+        return half.indexOf(normTarget);
+    }
+
     function checkCurrentInfo() {
         if(isFetchingAll) return;
         
@@ -2035,11 +2077,13 @@
         if(btn) { btn.innerText = labelText || "取得中..."; btn.disabled = true; }
 
         var userId = "16622";
-        var paddedId = zeroPadId(p.id);
-        var searchId = encodeURIComponent(p.id);
-        
-        var url1 = "http://10.5.171.42:8082/karte/kanja_ichiran/kanja_ichiran.php?kanja_id=" + searchId + 
-                   "&ichiran_code=31&user_id=" + userId + "&section_code=0000022&page_num=0&login_flg=";
+        var rawId = String(p.id).replace(/^\s+|\s+$/g, '');
+        var paddedId = zeroPadId(rawId);
+        var url1Padded = "http://10.5.171.42:8082/karte/kanja_ichiran/kanja_ichiran.php?kanja_id=" + encodeURIComponent(paddedId) + 
+                         "&ichiran_code=31&user_id=" + userId + "&section_code=0000022&page_num=0&login_flg=";
+        var url1Raw = "http://10.5.171.42:8082/karte/kanja_ichiran/kanja_ichiran.php?kanja_id=" + encodeURIComponent(rawId) + 
+                      "&ichiran_code=31&user_id=" + userId + "&section_code=0000022&page_num=0&login_flg=";
+        var triedRawFallback = (paddedId === rawId);
                    
         var iframeId = "fetch-iframe-" + key;
         var existing = document.getElementById(iframeId);
@@ -2070,7 +2114,7 @@
                 if(!p.bloodDetail) p.bloodDetail = "年齢取得T/O";
                 cleanup();
             }
-        }, 15000); 
+        }, 20000); 
 
         iframe.onload = function() {
             setTimeout(function() {
@@ -2086,7 +2130,7 @@
                                 var tds = tr.getElementsByTagName("td");
                                 if (tds.length >= 12) {
                                     var idText = tds[2].innerText || tds[2].textContent || "";
-                                    if (idText.indexOf(paddedId) !== -1 || idText.indexOf(p.id) !== -1) {
+                                    if (isExactPatientIdMatch(idText, p.id)) {
                                         return tds;
                                     }
                                 }
@@ -2101,6 +2145,12 @@
                     }
 
                     var patientTds = findPatientRow(doc);
+                    if (!patientTds && !triedRawFallback) {
+                        triedRawFallback = true;
+                        iframe.src = url1Raw;
+                        return;
+                    }
+
                     var match = null;
                     
                     if (patientTds) {
@@ -2126,25 +2176,24 @@
                         }
                         collectText(doc);
     
-                        var idx = allText.indexOf(paddedId);
-                        var searchText = idx !== -1 ? allText.substring(idx) : allText;
-                        
-                        var bdIdx = searchText.indexOf("生年月日");
-                        if (bdIdx !== -1) {
-                            searchText = searchText.substring(bdIdx);
-                        }
-                        
-                        match = searchText.match(/((?:18|19|20)\d{2})[\/\年]\s*(\d{1,2})[\/\月]\s*(\d{1,2})/);
-                        
-                        if (match && bdIdx === -1) {
-                            var regexAll = /((?:18|19|20)\d{2})[\/\年]\s*(\d{1,2})[\/\月]\s*(\d{1,2})/g;
-                            var mAll;
-                            var currentYear = new Date().getFullYear();
-                            while ((mAll = regexAll.exec(searchText)) !== null) {
-                                var yCheck = parseInt(mAll[1], 10);
-                                if (yCheck < currentYear - 15) { 
-                                    match = mAll;
-                                    break;
+                        var idx = findExactIdIndexInText(allText, p.id);
+                        if (idx !== -1) {
+                            var searchText = allText.substring(idx, idx + 200);
+                            var bdIdx = searchText.indexOf("生年月日");
+                            if (bdIdx !== -1) {
+                                searchText = searchText.substring(bdIdx);
+                            }
+                            match = searchText.match(/((?:18|19|20)\d{2})[\/\年]\s*(\d{1,2})[\/\月]\s*(\d{1,2})/);
+                            if (match && bdIdx === -1) {
+                                var regexAll = /((?:18|19|20)\d{2})[\/\年]\s*(\d{1,2})[\/\月]\s*(\d{1,2})/g;
+                                var mAll;
+                                var currentYear = new Date().getFullYear();
+                                while ((mAll = regexAll.exec(searchText)) !== null) {
+                                    var yCheck = parseInt(mAll[1], 10);
+                                    if (yCheck < currentYear - 15) { 
+                                        match = mAll;
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -2169,7 +2218,7 @@
         };
         
         try {
-            iframe.src = url1;
+            iframe.src = url1Padded;
         } catch(e) {
             clearTimeout(fallbackTimer);
             cleanup();
@@ -2231,11 +2280,15 @@
         if(btn) { btn.innerText = "取得中..."; btn.disabled = true; }
 
         var userId = "16622";
-        var paddedId = zeroPadId(p.id);
-        var searchId = encodeURIComponent(p.id);
+        var rawId = String(p.id).replace(/^\s+|\s+$/g, '');
+        var paddedId = zeroPadId(rawId);
+        var searchId = encodeURIComponent(rawId);
         
-        var url1 = "http://10.5.171.42:8082/karte/kanja_ichiran/kanja_ichiran.php?kanja_id=" + searchId + 
-                   "&ichiran_code=31&user_id=" + userId + "&section_code=0000022&page_num=0&login_flg=";
+        var url1Padded = "http://10.5.171.42:8082/karte/kanja_ichiran/kanja_ichiran.php?kanja_id=" + encodeURIComponent(paddedId) + 
+                         "&ichiran_code=31&user_id=" + userId + "&section_code=0000022&page_num=0&login_flg=";
+        var url1Raw = "http://10.5.171.42:8082/karte/kanja_ichiran/kanja_ichiran.php?kanja_id=" + searchId + 
+                      "&ichiran_code=31&user_id=" + userId + "&section_code=0000022&page_num=0&login_flg=";
+        var triedRawFallback = (paddedId === rawId);
                    
         var url2 = "http://10.5.171.42:8082/karte/karte.php?kanja_id=" + searchId + 
                    "&user_id=" + userId + "&order_search_flg=1&order_search_code=3&order_search_name=#top" +
@@ -2299,7 +2352,7 @@
                                     var tds = tr.getElementsByTagName("td");
                                     if (tds.length >= 12) {
                                         var idText = tds[2].innerText || tds[2].textContent || "";
-                                        if (idText.indexOf(paddedId) !== -1 || idText.indexOf(p.id) !== -1) {
+                                        if (isExactPatientIdMatch(idText, p.id)) {
                                             return tds;
                                         }
                                     }
@@ -2314,6 +2367,12 @@
                         }
 
                         var patientTds = findPatientRow(doc);
+                        if (!patientTds && !triedRawFallback) {
+                            triedRawFallback = true;
+                            iframe.src = url1Raw;
+                            return;
+                        }
+
                         var match = null;
                         
                         if (patientTds) {
@@ -2328,36 +2387,24 @@
                             if (deptText) p.currentDept = deptText;
                             if (docText) p.currentDoctor = docText;
                         } else {
-                            var allText = "";
-                            function collectText(currentDoc) {
-                                if (!currentDoc) return;
-                                try { if (currentDoc.body && currentDoc.body.innerText) allText += " " + currentDoc.body.innerText; } catch(e) {}
-                                var frames = currentDoc.getElementsByTagName("frame");
-                                var iframes = currentDoc.getElementsByTagName("iframe");
-                                for(var j=0; j<frames.length; j++) { try { collectText(frames[j].contentWindow.document); } catch(e){} }
-                                for(var k=0; k<iframes.length; k++) { try { collectText(iframes[k].contentWindow.document); } catch(e){} }
-                            }
-                            collectText(doc);
-                            
-                            var idx = allText.indexOf(paddedId);
-                            var searchText = idx !== -1 ? allText.substring(idx) : allText;
-                            
-                            var bdIdx = searchText.indexOf("生年月日");
-                            if (bdIdx !== -1) {
-                                searchText = searchText.substring(bdIdx);
-                            }
-                            
-                            match = searchText.match(/((?:18|19|20)\d{2})[\/\年]\s*(\d{1,2})[\/\月]\s*(\d{1,2})/);
-                            
-                            if (match && bdIdx === -1) {
-                                var regexAll = /((?:18|19|20)\d{2})[\/\年]\s*(\d{1,2})[\/\月]\s*(\d{1,2})/g;
-                                var mAll;
-                                var currentYear = new Date().getFullYear();
-                                while ((mAll = regexAll.exec(searchText)) !== null) {
-                                    var yCheck = parseInt(mAll[1], 10);
-                                    if (yCheck < currentYear - 15) { 
-                                        match = mAll;
-                                        break;
+                            var idx = findExactIdIndexInText(allText, p.id);
+                            if (idx !== -1) {
+                                var searchText = allText.substring(idx, idx + 200);
+                                var bdIdx = searchText.indexOf("生年月日");
+                                if (bdIdx !== -1) {
+                                    searchText = searchText.substring(bdIdx);
+                                }
+                                match = searchText.match(/((?:18|19|20)\d{2})[\/\年]\s*(\d{1,2})[\/\月]\s*(\d{1,2})/);
+                                if (match && bdIdx === -1) {
+                                    var regexAll = /((?:18|19|20)\d{2})[\/\年]\s*(\d{1,2})[\/\月]\s*(\d{1,2})/g;
+                                    var mAll;
+                                    var currentYear = new Date().getFullYear();
+                                    while ((mAll = regexAll.exec(searchText)) !== null) {
+                                        var yCheck = parseInt(mAll[1], 10);
+                                        if (yCheck < currentYear - 15) { 
+                                            match = mAll;
+                                            break;
+                                        }
                                     }
                                 }
                             }
@@ -2431,7 +2478,7 @@
         };
         
         try {
-            iframe.src = url1;
+            iframe.src = url1Padded;
         } catch(e) {
             p.bloodDetail = "URLエラー";
             clearTimeout(fallbackTimer);
